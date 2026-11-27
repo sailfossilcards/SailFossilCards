@@ -1,0 +1,6 @@
+{
+  "name": "Kurogane Collectibles",
+  "description": "Curated collectibles storefront with private owner cost and profit tracking, password-gated custom discounts, and payment-free cart receipt generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
