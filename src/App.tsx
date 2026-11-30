@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { fetchCatalog } from './api';
+import { fetchCatalog, logoutOwner } from './api';
 import { CartDrawer, type CartEntry } from './components/CartDrawer';
 import { Navbar, type AppView } from './components/Navbar';
 import { OwnerAuthGate } from './components/owner/OwnerAuthGate';
@@ -207,17 +207,24 @@ export default function App() {
           <OwnerVault
             token={ownerToken}
             onLogout={() => {
+              logoutOwner();
               setOwnerToken(null);
               setActiveView('storefront');
               if (window.location.hash === '#admin') {
                 window.history.replaceState(null, '', window.location.pathname);
               }
+              loadCatalog();
             }}
             onCatalogChanged={loadCatalog}
             onViewReceipt={(receipt) => setActiveReceipt(receipt)}
           />
         ) : (
-          <OwnerAuthGate onAuthenticated={(token) => setOwnerToken(token)} />
+          <OwnerAuthGate
+            onAuthenticated={(token) => {
+              setOwnerToken(token);
+              loadCatalog();
+            }}
+          />
         )}
       </div>
 

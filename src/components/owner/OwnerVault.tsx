@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import {
   Check,
   Download,
@@ -9,6 +9,7 @@ import {
   Minus,
   Plus,
   Receipt,
+  RotateCcw,
   Search,
   Star,
   Trash2,
@@ -19,18 +20,18 @@ import {
   createPhotoTemplate,
   deleteInventoryItem,
   deletePhotoTemplate,
-  fetchOwnerBackup,
+  exportPublishableStoreData,
   fetchOwnerDashboard,
   fetchOwnerUploads,
-  restoreOwnerBackup,
+  importStoreOrBackupFile,
+  resetDraftToPublished,
   updateInventoryItem,
   updateReceiptStatus,
   updateStorefrontHeroImage,
-  uploadProductImage,
+  uploadProductImageFile,
 } from '../../api';
 import type {
   OrderReceipt,
-  OwnerBackupSnapshot,
   OwnerDashboardResponse,
   PrivateInventoryItem,
   UploadedImageAsset,
@@ -43,27 +44,6 @@ import { InventoryFormModal } from './InventoryFormModal';
 type OwnerTab = 'ledger' | 'storefront' | 'templates' | 'discounts' | 'receipts';
 
 const DEFAULT_HERO_IMAGE = '/src/assets/images/hero_collectibles_showcase_1795421220070.jpg';
-const OWNER_SNAPSHOT_KEY = 'sfc_owner_snapshot_v1';
-
-function readOwnerSnapshot(): OwnerBackupSnapshot | null {
-  try {
-    const raw = localStorage.getItem(OWNER_SNAPSHOT_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as OwnerBackupSnapshot;
-    if (!parsed || !Array.isArray(parsed.items)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function writeOwnerSnapshot(snapshot: OwnerBackupSnapshot): void {
-  try {
-    localStorage.setItem(OWNER_SNAPSHOT_KEY, JSON.stringify(snapshot));
-  } catch {
-    // ignore storage quota errors
-  }
-}
 
 interface OwnerVaultProps {
   token: string;
@@ -108,8 +88,7 @@ export function OwnerVault({
   const [savingTpl, setSavingTpl] = useState(false);
   const [tplFeedback, setTplFeedback] = useState<string | null>(null);
   const [tplError, setTplError] = useState<string | null>(null);
-  const autoRestoredRef = useRef(false);
-  const hadLiveContentRef = useRef(false);
+  const [draggingJson, setDraggingJson] = useState(false);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -118,85 +97,10 @@ export function OwnerVault({
         fetchOwnerUploads(token).catch(() => ({ images: [] as UploadedImageAsset[] })),
       ]);
       setUploadedImages(uploadsRes.images);
-
-      const serverIsBlank =
-        res.items.length === 0 &&
-        res.receipts.length === 0 &&
-        (res.photoTemplates?.length ?? 0) === 0 &&
-        (!res.heroImageUrl || res.heroImageUrl === DEFAULT_HERO_IMAGE);
-
-      const cached = readOwnerSnapshot();
-      const cacheHasContent =
-        cached !== null &&
-        !cached.explicitlyEmpty &&
-        (cached.items.length > 0 ||
-          cached.receipts.length > 0 ||
-          (cached.photoTemplates?.length ?? 0) > 0 ||
-          (cached.heroImageUrl && cached.heroImageUrl !== DEFAULT_HERO_IMAGE));
-
-      if (serverIsBlank && cacheHasContent && !autoRestoredRef.current) {
-        autoRestoredRef.current = true;
-        try {
-          const restored = await restoreOwnerBackup(token, {
-            heroImageUrl: cached.heroImageUrl,
-            items: cached.items,
-            receipts: cached.receipts,
-            photoTemplates: cached.photoTemplates ?? [],
-            mode: 'replace',
-          });
-          const refreshed = await fetchOwnerDashboard(token);
-          setData(refreshed);
-          if (refreshed.heroImageUrl) setHeroImageDraft(refreshed.heroImageUrl);
-          hadLiveContentRef.current =
-            refreshed.items.length > 0 ||
-            (refreshed.photoTemplates?.length ?? 0) > 0 ||
-            refreshed.heroImageUrl !== DEFAULT_HERO_IMAGE;
-          setBackupNotice(
-            `Automatically restored ${restored.restoredItems} saved inventory item(s) and storefront settings from your browser backup.`,
-          );
-          onCatalogChanged();
-          setError(null);
-          return;
-        } catch {
-          // Fall through to show server state
-        }
-      }
-
       setData(res);
       if (res.heroImageUrl) {
         setHeroImageDraft(res.heroImageUrl);
       }
-
-      const hasContent =
-        res.items.length > 0 ||
-        res.receipts.length > 0 ||
-        (res.photoTemplates?.length ?? 0) > 0 ||
-        (res.heroImageUrl && res.heroImageUrl !== DEFAULT_HERO_IMAGE);
-
-      if (hasContent) {
-        hadLiveContentRef.current = true;
-        writeOwnerSnapshot({
-          version: 1,
-          savedAt: new Date().toISOString(),
-          explicitlyEmpty: false,
-          heroImageUrl: res.heroImageUrl || DEFAULT_HERO_IMAGE,
-          items: res.items,
-          receipts: res.receipts,
-          photoTemplates: res.photoTemplates ?? [],
-        });
-      } else if (hadLiveContentRef.current) {
-        // User intentionally cleared everything in this session
-        writeOwnerSnapshot({
-          version: 1,
-          savedAt: new Date().toISOString(),
-          explicitlyEmpty: true,
-          heroImageUrl: DEFAULT_HERO_IMAGE,
-          items: [],
-          receipts: [],
-          photoTemplates: [],
-        });
-      }
-
       setError(null);
     } catch (err) {
       const status = (err as Error & { status?: number }).status;
@@ -208,7 +112,7 @@ export function OwnerVault({
     } finally {
       setLoading(false);
     }
-  }, [token, onLogout, onCatalogChanged]);
+  }, [token, onLogout]);
 
   useEffect(() => {
     loadDashboard();
@@ -219,23 +123,42 @@ export function OwnerVault({
     onCatalogChanged();
   }
 
-  async function handleExportBackup() {
+  async function handleExportStoreData() {
     try {
-      const snapshot = await fetchOwnerBackup(token);
+      const snapshot = await exportPublishableStoreData(token);
       const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
         type: 'application/json;charset=utf-8',
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `sail-fossil-cards-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = 'store-data.json';
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setBackupNotice('Backup file downloaded.');
+      setBackupNotice(
+        'Downloaded store-data.json! Drag and drop it into public/store-data.json in your site files (replacing the old file) to publish.',
+      );
+      refreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to export backup.');
+      setError(err instanceof Error ? err.message : 'Unable to generate store-data.json.');
+    }
+  }
+
+  async function processImportedJsonFile(file: File) {
+    setImportingBackup(true);
+    setError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const res = await importStoreOrBackupFile(token, parsed);
+      setBackupNotice(`Loaded ${res.restoredItems} item(s) and storefront settings into Admin.`);
+      refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load JSON file.');
+    } finally {
+      setImportingBackup(false);
     }
   }
 
@@ -243,27 +166,24 @@ export function OwnerVault({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setImportingBackup(true);
-    setError(null);
+    await processImportedJsonFile(file);
+  }
+
+  async function handleDropJsonFile(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDraggingJson(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    await processImportedJsonFile(file);
+  }
+
+  async function handleResetDraft() {
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as Partial<OwnerBackupSnapshot>;
-      if (!parsed || !Array.isArray(parsed.items)) {
-        throw new Error('Invalid backup JSON file.');
-      }
-      const res = await restoreOwnerBackup(token, {
-        heroImageUrl: parsed.heroImageUrl,
-        items: parsed.items,
-        receipts: Array.isArray(parsed.receipts) ? parsed.receipts : [],
-        photoTemplates: Array.isArray(parsed.photoTemplates) ? parsed.photoTemplates : [],
-        mode: 'replace',
-      });
-      setBackupNotice(`Restored ${res.restoredItems} item(s) and storefront settings from backup.`);
+      await resetDraftToPublished(token);
+      setBackupNotice('Reloaded inventory and settings from the currently published public/store-data.json.');
       refreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to import backup file.');
-    } finally {
-      setImportingBackup(false);
+      setError(err instanceof Error ? err.message : 'Unable to reset draft.');
     }
   }
 
@@ -330,23 +250,17 @@ export function OwnerVault({
   async function handleHeroFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setHeroFeedback('Image file must be under 5 MB.');
-      return;
-    }
     setUploadingHero(true);
     setHeroFeedback(null);
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result ?? ''));
-        reader.onerror = () => reject(new Error('Failed to read image file.'));
-        reader.readAsDataURL(file);
+      const uploaded = await uploadProductImageFile(token, file, {
+        maxWidth: 1400,
+        maxHeight: 900,
+        quality: 0.84,
       });
-      const uploaded = await uploadProductImage(token, base64Data);
       const saved = await updateStorefrontHeroImage(token, uploaded.imageUrl);
       setHeroImageDraft(saved.heroImageUrl);
-      setHeroFeedback('Front page image updated.');
+      setHeroFeedback('Front page image updated. Download store-data.json when ready to publish.');
       refreshAll();
     } catch (err) {
       setHeroFeedback(err instanceof Error ? err.message : 'Unable to upload hero image.');
@@ -361,7 +275,7 @@ export function OwnerVault({
     try {
       const saved = await updateStorefrontHeroImage(token, urlToSave.trim());
       setHeroImageDraft(saved.heroImageUrl);
-      setHeroFeedback('Front page image updated.');
+      setHeroFeedback('Front page image updated. Download store-data.json when ready to publish.');
       refreshAll();
     } catch (err) {
       setHeroFeedback(err instanceof Error ? err.message : 'Unable to save front page image.');
@@ -374,21 +288,15 @@ export function OwnerVault({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setTplError('Image file must be under 5 MB.');
-      return;
-    }
     setUploadingTpl(true);
     setTplError(null);
     setTplFeedback(null);
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result ?? ''));
-        reader.onerror = () => reject(new Error('Failed to read image file.'));
-        reader.readAsDataURL(file);
+      const uploaded = await uploadProductImageFile(token, file, {
+        maxWidth: 1000,
+        maxHeight: 1000,
+        quality: 0.82,
       });
-      const uploaded = await uploadProductImage(token, base64Data);
       setTplImageUrl(uploaded.imageUrl);
     } catch (err) {
       setTplError(err instanceof Error ? err.message : 'Unable to upload template photo.');
@@ -537,16 +445,16 @@ export function OwnerVault({
 
           <button
             type="button"
-            onClick={handleExportBackup}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#141413] bg-white border border-[#D4D4CE] hover:border-[#141413] rounded-md cursor-pointer whitespace-nowrap shrink-0"
+            onClick={handleExportStoreData}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#141413] hover:bg-[#2A2A28] rounded-md cursor-pointer whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Save Backup</span>
+            <span>Download store-data.json</span>
           </button>
 
           <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#141413] bg-white border border-[#D4D4CE] hover:border-[#141413] rounded-md cursor-pointer whitespace-nowrap shrink-0">
             <FolderUp className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{importingBackup ? 'Restoring...' : 'Restore Backup'}</span>
+            <span>{importingBackup ? 'Loading...' : 'Load File'}</span>
             <input
               type="file"
               accept="application/json,.json"
@@ -577,6 +485,72 @@ export function OwnerVault({
           </button>
         </div>
       </div>
+
+      {/* Static File Publishing Guide & Dropzone */}
+      <section
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDraggingJson(true);
+        }}
+        onDragLeave={() => setDraggingJson(false)}
+        onDrop={handleDropJsonFile}
+        className={`rounded-lg border p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors ${
+          draggingJson
+            ? 'bg-[#FFF5F4] border-[#C83226]'
+            : data.hasUnpublishedChanges
+            ? 'bg-[#FFFBEB] border-[#F59E0B]/50'
+            : 'bg-white border-[#E5E5E0]'
+        }`}
+      >
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`text-xs font-semibold ${
+                data.hasUnpublishedChanges ? 'text-[#B45309]' : 'text-[#157347]'
+              }`}
+            >
+              {data.hasUnpublishedChanges
+                ? 'Unpublished changes ready to export'
+                : 'Synced with public/store-data.json'}
+            </span>
+            {data.publishedUpdatedAt && (
+              <span className="text-[11px] text-[#5C5C58] font-mono">
+                · Last published {formatDateTime(data.publishedUpdatedAt)}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[#5C5C58]">
+            To update your live site without a server: edit your stock, photos, or discounts here, click{' '}
+            <strong className="text-[#141413]">Download store-data.json</strong>, and drag &amp; drop that file into{' '}
+            <code className="px-1.5 py-0.5 bg-[#F6F6F4] border border-[#E5E5E0] rounded text-[11px] font-mono text-[#141413]">
+              public/store-data.json
+            </code>{' '}
+            in your site files (replacing the existing file). You can also drag a saved{' '}
+            <code className="font-mono text-[11px]">store-data.json</code> file here to load it.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {data.hasUnpublishedChanges && (
+            <button
+              type="button"
+              onClick={handleResetDraft}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#5C5C58] hover:text-[#141413] bg-white border border-[#D4D4CE] rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Reset Draft</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleExportStoreData}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C83226] hover:bg-[#AE291F] rounded-md cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Download store-data.json</span>
+          </button>
+        </div>
+      </section>
 
       {backupNotice && (
         <div className="p-3.5 bg-white border border-[#157347]/40 rounded-md flex items-center justify-between gap-3 text-xs text-[#157347]">

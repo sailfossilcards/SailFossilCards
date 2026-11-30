@@ -1,61 +1,54 @@
+import {
+  buildPublishableStoreDataStatic,
+  changeOwnerPasswordStatic,
+  createDiscountRuleStatic,
+  createInventoryItemStatic,
+  createPhotoTemplateStatic,
+  deleteDiscountRuleStatic,
+  deleteInventoryItemStatic,
+  deletePhotoTemplateStatic,
+  fetchCatalogStatic,
+  fetchOwnerDashboardStatic,
+  fetchOwnerStatusStatic,
+  fetchOwnerUploadsStatic,
+  generateOrderReceiptStatic,
+  importStoreOrBackupFileStatic,
+  loginOwnerStatic,
+  logoutOwnerStatic,
+  recordUploadedImageStatic,
+  resetDraftToPublishedStatic,
+  setupOwnerPasswordStatic,
+  toggleDiscountRuleStatic,
+  unlockDiscountPasswordStatic,
+  updateDiscountRuleStatic,
+  updateInventoryItemStatic,
+  updateReceiptStatusStatic,
+  updateStorefrontHeroImageStatic,
+  type PublishedStoreDataFile,
+} from './store/staticStore';
 import type {
   ActiveDiscountInfo,
   CatalogResponse,
+  DiscountRulePayload,
   FulfillmentMethod,
   ItemCondition,
   OrderReceipt,
   OwnerDashboardResponse,
+  PhotoTemplate,
   ReceiptStatus,
+  UploadedImageAsset,
 } from './types';
-
-async function parseJsonOrThrow<T>(res: Response): Promise<T> {
-  const text = await res.text();
-  let data: unknown = {};
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      const statusLabel = res.status ? ` (HTTP ${res.status})` : '';
-      const err = new Error(
-        res.statusText
-          ? `${res.statusText}${statusLabel}`
-          : `Unexpected server response${statusLabel}.`,
-      ) as Error & { status?: number };
-      err.status = res.status;
-      throw err;
-    }
-  }
-  if (!res.ok) {
-    const errMsg =
-      typeof data === 'object' && data !== null && 'error' in data && typeof (data as { error: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `Request failed (${res.status})`;
-    const err = new Error(errMsg) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
-  return data as T;
-}
+import { compressImageFileToDataUrl } from './utils/imageProcessor';
 
 export async function fetchCatalog(discountToken: string | null): Promise<CatalogResponse> {
-  const headers: Record<string, string> = {};
-  if (discountToken) {
-    headers['X-Discount-Token'] = discountToken;
-  }
-  const res = await fetch('/api/catalog', { headers });
-  return parseJsonOrThrow<CatalogResponse>(res);
+  return fetchCatalogStatic(discountToken);
 }
 
 export async function unlockDiscountPassword(password: string): Promise<{
   discountToken: string;
   discount: ActiveDiscountInfo;
 }> {
-  const res = await fetch('/api/discounts/unlock', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
-  });
-  return parseJsonOrThrow(res);
+  return unlockDiscountPasswordStatic(password);
 }
 
 export async function generateOrderReceipt(
@@ -68,39 +61,23 @@ export async function generateOrderReceipt(
   },
   discountToken: string | null,
 ): Promise<{ receipt: OrderReceipt }> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (discountToken) {
-    headers['X-Discount-Token'] = discountToken;
-  }
-  const res = await fetch('/api/receipts', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-  return parseJsonOrThrow(res);
+  return generateOrderReceiptStatic(payload, discountToken);
 }
 
 export async function fetchOwnerStatus(): Promise<{ configured: boolean; envManaged: boolean }> {
-  const res = await fetch('/api/owner/status');
-  return parseJsonOrThrow(res);
+  return fetchOwnerStatusStatic();
 }
 
 export async function setupOwnerPassword(password: string): Promise<{ token: string }> {
-  const res = await fetch('/api/owner/setup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
-  });
-  return parseJsonOrThrow(res);
+  return setupOwnerPasswordStatic(password);
 }
 
 export async function loginOwner(password: string): Promise<{ token: string }> {
-  const res = await fetch('/api/owner/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
-  });
-  return parseJsonOrThrow(res);
+  return loginOwnerStatic(password);
+}
+
+export function logoutOwner(): void {
+  logoutOwnerStatic();
 }
 
 export async function changeOwnerPassword(
@@ -108,117 +85,65 @@ export async function changeOwnerPassword(
   currentPassword: string,
   newPassword: string,
 ): Promise<{ ok: boolean }> {
-  const res = await fetch('/api/owner/change-password', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ currentPassword, newPassword }),
-  });
-  return parseJsonOrThrow(res);
+  return changeOwnerPasswordStatic(token, currentPassword, newPassword);
 }
 
 export async function fetchOwnerDashboard(token: string): Promise<OwnerDashboardResponse> {
-  const res = await fetch('/api/owner/dashboard', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonOrThrow(res);
+  return fetchOwnerDashboardStatic(token);
 }
 
-export async function uploadProductImage(
+export async function uploadProductImageFile(
   token: string,
-  base64Data: string,
+  file: File,
+  options?: { maxWidth?: number; maxHeight?: number; quality?: number },
 ): Promise<{ imageUrl: string }> {
-  const res = await fetch('/api/owner/upload-image', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ base64Data }),
-  });
-  return parseJsonOrThrow(res);
+  const dataUrl = await compressImageFileToDataUrl(file, options);
+  const stored = await recordUploadedImageStatic(token, dataUrl);
+  return { imageUrl: stored };
 }
 
 export async function updateStorefrontHeroImage(
   token: string,
   heroImageUrl: string,
 ): Promise<{ heroImageUrl: string }> {
-  const res = await fetch('/api/owner/storefront', {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ heroImageUrl }),
-  });
-  return parseJsonOrThrow(res);
+  return updateStorefrontHeroImageStatic(token, heroImageUrl);
 }
 
 export async function fetchOwnerUploads(
   token: string,
-): Promise<{ images: import('./types').UploadedImageAsset[] }> {
-  const res = await fetch('/api/owner/uploads', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonOrThrow(res);
-}
-
-export async function fetchOwnerBackup(
-  token: string,
-): Promise<import('./types').OwnerBackupSnapshot> {
-  const res = await fetch('/api/owner/backup', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonOrThrow(res);
+): Promise<{ images: UploadedImageAsset[] }> {
+  return fetchOwnerUploadsStatic(token);
 }
 
 export async function createPhotoTemplate(
   token: string,
   payload: { name: string; imageUrl: string },
-): Promise<{ template: import('./types').PhotoTemplate }> {
-  const res = await fetch('/api/owner/photo-templates', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  return parseJsonOrThrow(res);
+): Promise<{ template: PhotoTemplate }> {
+  return createPhotoTemplateStatic(token, payload);
 }
 
 export async function deletePhotoTemplate(
   token: string,
   id: string,
 ): Promise<{ ok: boolean }> {
-  const res = await fetch(`/api/owner/photo-templates/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonOrThrow(res);
+  return deletePhotoTemplateStatic(token, id);
 }
 
-export async function restoreOwnerBackup(
+export async function exportPublishableStoreData(
   token: string,
-  snapshot: {
-    heroImageUrl?: string;
-    items: unknown[];
-    receipts?: unknown[];
-    photoTemplates?: unknown[];
-    mode?: 'replace' | 'merge';
-  },
-): Promise<{ ok: boolean; restoredItems: number; heroImageUrl: string }> {
-  const res = await fetch('/api/owner/backup', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(snapshot),
-  });
-  return parseJsonOrThrow(res);
+): Promise<PublishedStoreDataFile> {
+  return buildPublishableStoreDataStatic(token);
+}
+
+export async function importStoreOrBackupFile(
+  token: string,
+  parsedJson: unknown,
+): Promise<{ restoredItems: number }> {
+  return importStoreOrBackupFileStatic(token, parsedJson);
+}
+
+export async function resetDraftToPublished(token: string): Promise<void> {
+  return resetDraftToPublishedStatic(token);
 }
 
 export interface InventoryItemPayload {
@@ -238,15 +163,7 @@ export async function createInventoryItem(
   token: string,
   payload: InventoryItemPayload,
 ): Promise<{ item: unknown }> {
-  const res = await fetch('/api/owner/inventory', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  return parseJsonOrThrow(res);
+  return createInventoryItemStatic(token, payload);
 }
 
 export async function updateInventoryItem(
@@ -254,40 +171,18 @@ export async function updateInventoryItem(
   id: string,
   payload: Partial<InventoryItemPayload>,
 ): Promise<{ item: unknown }> {
-  const res = await fetch(`/api/owner/inventory/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  return parseJsonOrThrow(res);
+  return updateInventoryItemStatic(token, id, payload);
 }
 
 export async function deleteInventoryItem(token: string, id: string): Promise<{ ok: boolean }> {
-  const res = await fetch(`/api/owner/inventory/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonOrThrow(res);
+  return deleteInventoryItemStatic(token, id);
 }
-
-import type { DiscountRulePayload } from './types';
 
 export async function createDiscountRule(
   token: string,
   payload: DiscountRulePayload,
 ): Promise<{ rule: unknown }> {
-  const res = await fetch('/api/owner/discounts', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  return parseJsonOrThrow(res);
+  return createDiscountRuleStatic(token, payload);
 }
 
 export async function updateDiscountRule(
@@ -295,15 +190,7 @@ export async function updateDiscountRule(
   id: string,
   payload: DiscountRulePayload,
 ): Promise<{ rule: unknown }> {
-  const res = await fetch(`/api/owner/discounts/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  return parseJsonOrThrow(res);
+  return updateDiscountRuleStatic(token, id, payload);
 }
 
 export async function toggleDiscountRule(
@@ -311,23 +198,11 @@ export async function toggleDiscountRule(
   id: string,
   active: boolean,
 ): Promise<{ ok: boolean; active: boolean }> {
-  const res = await fetch(`/api/owner/discounts/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ active }),
-  });
-  return parseJsonOrThrow(res);
+  return toggleDiscountRuleStatic(token, id, active);
 }
 
 export async function deleteDiscountRule(token: string, id: string): Promise<{ ok: boolean }> {
-  const res = await fetch(`/api/owner/discounts/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonOrThrow(res);
+  return deleteDiscountRuleStatic(token, id);
 }
 
 export async function updateReceiptStatus(
@@ -336,13 +211,5 @@ export async function updateReceiptStatus(
   status: ReceiptStatus,
   deductStock: boolean,
 ): Promise<{ receipt: OrderReceipt }> {
-  const res = await fetch(`/api/owner/receipts/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ status, deductStock }),
-  });
-  return parseJsonOrThrow(res);
+  return updateReceiptStatusStatic(token, id, status, deductStock);
 }

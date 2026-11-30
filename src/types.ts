@@ -147,6 +147,8 @@ export interface OwnerDashboardResponse {
   envManaged: boolean;
   heroImageUrl: string;
   photoTemplates: PhotoTemplate[];
+  hasUnpublishedChanges?: boolean;
+  publishedUpdatedAt?: string | null;
 }
 
 export interface UploadedImageAsset {

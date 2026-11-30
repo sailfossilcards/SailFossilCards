@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "updatedAt": "2026-11-30T03:32:28.094Z",
+  "ownerCredential": {
+    "salt": "30ee26a35f1295ab69031acaa2047e90",
+    "hash": "91f09359f9289d79230dc36de1ed7641947a2d24f6e0ae8d9997e9d0f1a330ce",
+    "iterations": 10000,
+    "updatedAt": "2026-11-30T03:32:28.095Z"
+  },
+  "heroImageUrl": "/src/assets/images/hero_collectibles_showcase_1795421220070.jpg",
+  "inventory": [],
+  "discountRules": [],
+  "encryptedVault": null
+}

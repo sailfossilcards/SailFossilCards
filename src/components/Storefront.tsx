@@ -391,9 +391,13 @@ export function Storefront({
           </div>
         ) : filteredItems.length === 0 ? (
           <div className="mt-8 p-12 bg-white border border-[#E5E5E0] rounded-lg text-center space-y-2">
-            <p className="text-base font-semibold text-[#141413]">No matching items found</p>
+            <p className="text-base font-semibold text-[#141413]">
+              {items.length === 0 ? 'Inventory coming soon' : 'No matching items found'}
+            </p>
             <p className="text-sm text-[#5C5C58]">
-              Try clearing your search filter or switching to another product type.
+              {items.length === 0
+                ? 'Check back shortly as new collectibles, manga, figures, and cards are added to the shelf.'
+                : 'Try clearing your search filter or switching to another product type.'}
             </p>
             {selectedCategory !== 'All' || searchQuery ? (
               <button

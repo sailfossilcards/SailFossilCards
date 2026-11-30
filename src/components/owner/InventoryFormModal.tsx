@@ -3,7 +3,7 @@ import { Upload, X } from 'lucide-react';
 import {
   createInventoryItem,
   updateInventoryItem,
-  uploadProductImage,
+  uploadProductImageFile,
   type InventoryItemPayload,
 } from '../../api';
 import {
@@ -79,20 +79,14 @@ export function InventoryFormModal({
   async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setError('Image file must be under 5 MB.');
-      return;
-    }
     setUploadingImage(true);
     setError(null);
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result ?? ''));
-        reader.onerror = () => reject(new Error('Failed to read file.'));
-        reader.readAsDataURL(file);
+      const result = await uploadProductImageFile(token, file, {
+        maxWidth: 1000,
+        maxHeight: 1000,
+        quality: 0.82,
       });
-      const result = await uploadProductImage(token, base64Data);
       setImageUrl(result.imageUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Image upload failed.');
