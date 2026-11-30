@@ -117,6 +117,7 @@ interface AdminWorkingDraft {
 let activeAdminSession: {
   token: string;
   password: string;
+  serverOwnerToken: string | null;
 } | null = null;
 
 function roundCurrency(value: number): number {
@@ -308,7 +309,7 @@ function createEmptyPublishedData(): PublishedStoreDataFile {
 function normalizePublishedData(raw: unknown): PublishedStoreDataFile {
   if (!raw || typeof raw !== 'object') return createEmptyPublishedData();
   const obj = raw as Record<string, unknown>;
-  const heroRaw = sanitizeString(obj.heroImageUrl, 1_500_000);
+  const heroRaw = sanitizeString(obj.heroImageUrl, 2_500_000);
   const heroImageUrl = heroRaw && isSafeImageUrl(heroRaw) ? heroRaw : DEFAULT_HERO_IMAGE_URL;
   const inventoryRaw = Array.isArray(obj.inventory) ? obj.inventory : [];
   const rulesRaw = Array.isArray(obj.discountRules) ? obj.discountRules : [];
@@ -498,7 +499,11 @@ function readLegacySnapshot(): OwnerBackupSnapshot | null {
   }
 }
 
-function assertAdminSession(token: string): { token: string; password: string } {
+function assertAdminSession(token: string): {
+  token: string;
+  password: string;
+  serverOwnerToken: string | null;
+} {
   if (!activeAdminSession || activeAdminSession.token !== token) {
     const err = new Error('Session expired or invalid. Please sign in again.') as Error & {
       status?: number;
@@ -507,6 +512,23 @@ function assertAdminSession(token: string): { token: string; password: string } 
     throw err;
   }
   return activeAdminSession;
+}
+
+async function tryLoginServerOwner(password: string): Promise<string | null> {
+  try {
+    const res = await fetch('/api/owner/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('json')) return null;
+    const data = (await res.json()) as { token?: unknown };
+    return typeof data?.token === 'string' && data.token.length > 0 ? data.token : null;
+  } catch {
+    return null;
+  }
 }
 
 async function hydrateDraftFromPublished(
@@ -859,11 +881,13 @@ export async function setupOwnerPasswordStatic(password: string): Promise<{ toke
   };
 
   const token = `adm-${randomHex(24)}`;
-  activeAdminSession = { token, password: clean };
+  const serverOwnerToken = await tryLoginServerOwner(clean);
+  activeAdminSession = { token, password: clean, serverOwnerToken };
 
   const draft = await hydrateDraftFromPublished(published, clean);
   draft.ownerCredential = ownerCredential;
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { token };
 }
 
@@ -887,7 +911,8 @@ export async function loginOwnerStatic(password: string): Promise<{ token: strin
   }
 
   const token = `adm-${randomHex(24)}`;
-  activeAdminSession = { token, password: clean };
+  const serverOwnerToken = await tryLoginServerOwner(clean);
+  activeAdminSession = { token, password: clean, serverOwnerToken };
 
   // Ensure draft is hydrated if none exists yet or if published store-data.json is newer and draft isn't dirty
   if (!existingDraft) {
@@ -940,10 +965,18 @@ export async function changeOwnerPasswordStatic(
   if (activeAdminSession) {
     activeAdminSession.password = cleanNew;
   }
+  await syncToSiteFileStatic(token);
+  if (activeAdminSession) {
+    const refreshed = await tryLoginServerOwner(cleanNew);
+    if (refreshed) {
+      activeAdminSession.serverOwnerToken = refreshed;
+    }
+  }
   return { ok: true };
 }
 
 export async function fetchOwnerDashboardStatic(token: string): Promise<OwnerDashboardResponse> {
+  const session = assertAdminSession(token);
   const draft = await getWorkingDraft(token);
   const published = await loadPublishedStoreData();
 
@@ -1007,6 +1040,7 @@ export async function fetchOwnerDashboardStatic(token: string): Promise<OwnerDas
     photoTemplates: draft.photoTemplates,
     hasUnpublishedChanges: draft.dirty,
     publishedUpdatedAt: published.updatedAt || null,
+    fileSyncAvailable: Boolean(session.serverOwnerToken),
   };
 }
 
@@ -1046,6 +1080,7 @@ export async function updateStorefrontHeroImageStatic(
   }
   draft.heroImageUrl = nextUrl;
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { heroImageUrl: nextUrl };
 }
 
@@ -1068,6 +1103,7 @@ export async function createPhotoTemplateStatic(
   };
   draft.photoTemplates.unshift(created);
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { template: created };
 }
 
@@ -1080,6 +1116,7 @@ export async function deletePhotoTemplateStatic(
   if (idx === -1) throw new Error('Photo template not found.');
   draft.photoTemplates.splice(idx, 1);
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { ok: true };
 }
 
@@ -1143,6 +1180,7 @@ export async function createInventoryItemStatic(
 
   draft.inventory.unshift(created);
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { item: created };
 }
 
@@ -1212,6 +1250,7 @@ export async function updateInventoryItemStatic(
   }
 
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { item: existing };
 }
 
@@ -1232,6 +1271,7 @@ export async function deleteInventoryItemStatic(
   }
 
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { ok: true };
 }
 
@@ -1352,6 +1392,7 @@ export async function createDiscountRuleStatic(
 
   draft.discountRules.unshift(created);
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { rule: created as unknown as DiscountRuleOwnerView };
 }
 
@@ -1383,6 +1424,7 @@ export async function updateDiscountRuleStatic(
   }
 
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { rule: rule as unknown as DiscountRuleOwnerView };
 }
 
@@ -1396,6 +1438,7 @@ export async function toggleDiscountRuleStatic(
   if (!rule) throw new Error('Discount rule not found.');
   rule.active = Boolean(active);
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { ok: true, active: rule.active };
 }
 
@@ -1408,6 +1451,7 @@ export async function deleteDiscountRuleStatic(
   if (idx === -1) throw new Error('Discount rule not found.');
   draft.discountRules.splice(idx, 1);
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { ok: true };
 }
 
@@ -1438,16 +1482,15 @@ export async function updateReceiptStatusStatic(
 
   receipt.status = status;
   saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token);
   return { receipt };
 }
 
-export async function buildPublishableStoreDataStatic(
-  token: string,
+async function createPublishablePayloadStatic(
+  password: string,
+  draft: AdminWorkingDraft,
+  timestamp: string,
 ): Promise<PublishedStoreDataFile> {
-  const session = assertAdminSession(token);
-  const draft = await getWorkingDraft(token);
-  const now = new Date().toISOString();
-
   const costByItemId: Record<string, number> = {};
   const statsByItemId: Record<
     string,
@@ -1484,22 +1527,89 @@ export async function buildPublishableStoreDataStatic(
     uploadedImages: draft.uploadedImages,
   };
 
-  const encryptedVault = await encryptVaultData(session.password, privateVault);
-
-  // Mark local draft cleanly synced with this export timestamp
-  draft.basePublishedAt = now;
-  draft.dirty = false;
-  writeLocalAdminDraft(draft);
+  const encryptedVault = await encryptVaultData(password, privateVault);
 
   return {
     version: 2,
-    updatedAt: now,
+    updatedAt: timestamp,
     ownerCredential: draft.ownerCredential,
     heroImageUrl: draft.heroImageUrl || DEFAULT_HERO_IMAGE_URL,
     inventory: publicInventory,
     discountRules: draft.discountRules,
     encryptedVault,
   };
+}
+
+export async function syncToSiteFileStatic(
+  token: string,
+): Promise<{ writtenToFile: boolean; updatedAt: string }> {
+  const session = assertAdminSession(token);
+  const draft = await getWorkingDraft(token);
+  const now = new Date().toISOString();
+  const payload = await createPublishablePayloadStatic(session.password, draft, now);
+
+  cachedPublishedFetch = null;
+
+  const postPayload = async (bearerToken: string) =>
+    fetch('/api/owner/store-data', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bearerToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+  let serverToken = session.serverOwnerToken;
+  if (!serverToken) {
+    serverToken = await tryLoginServerOwner(session.password);
+    if (serverToken && activeAdminSession) {
+      activeAdminSession.serverOwnerToken = serverToken;
+    }
+  }
+
+  if (serverToken) {
+    try {
+      let res = await postPayload(serverToken);
+      if (res.status === 401) {
+        const refreshed = await tryLoginServerOwner(session.password);
+        if (refreshed && activeAdminSession) {
+          activeAdminSession.serverOwnerToken = refreshed;
+          res = await postPayload(refreshed);
+        }
+      }
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('json')) {
+        const data = (await res.json()) as { ok?: boolean };
+        if (data?.ok) {
+          draft.basePublishedAt = now;
+          draft.dirty = false;
+          writeLocalAdminDraft(draft);
+          return { writtenToFile: true, updatedAt: now };
+        }
+      }
+    } catch {
+      // Static deployment or read-only environment: keep browser draft intact
+    }
+  }
+
+  return { writtenToFile: false, updatedAt: now };
+}
+
+export async function buildPublishableStoreDataStatic(
+  token: string,
+): Promise<PublishedStoreDataFile> {
+  const session = assertAdminSession(token);
+  const draft = await getWorkingDraft(token);
+  const now = new Date().toISOString();
+  const payload = await createPublishablePayloadStatic(session.password, draft, now);
+
+  // Mark local draft cleanly synced with this export timestamp
+  draft.basePublishedAt = now;
+  draft.dirty = false;
+  writeLocalAdminDraft(draft);
+
+  return payload;
 }
 
 export async function importStoreOrBackupFileStatic(
@@ -1563,6 +1673,7 @@ export async function importStoreOrBackupFileStatic(
     draft.photoTemplates = photoTemplates;
     draft.uploadedImages = uploadedImages;
     saveWorkingDraft(draft, true);
+    await syncToSiteFileStatic(token);
     return { restoredItems: draft.inventory.length };
   }
 
@@ -1607,6 +1718,7 @@ export async function importStoreOrBackupFileStatic(
       );
     }
     saveWorkingDraft(draft, true);
+    await syncToSiteFileStatic(token);
     return { restoredItems: draft.inventory.length };
   }
 

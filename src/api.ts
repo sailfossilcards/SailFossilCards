@@ -18,6 +18,7 @@ import {
   recordUploadedImageStatic,
   resetDraftToPublishedStatic,
   setupOwnerPasswordStatic,
+  syncToSiteFileStatic,
   toggleDiscountRuleStatic,
   unlockDiscountPasswordStatic,
   updateDiscountRuleStatic,
@@ -127,6 +128,12 @@ export async function deletePhotoTemplate(
   id: string,
 ): Promise<{ ok: boolean }> {
   return deletePhotoTemplateStatic(token, id);
+}
+
+export async function syncStoreDataToFile(
+  token: string,
+): Promise<{ writtenToFile: boolean; updatedAt: string }> {
+  return syncToSiteFileStatic(token);
 }
 
 export async function exportPublishableStoreData(

@@ -75,6 +75,8 @@ interface VaultDatabase {
 const DEFAULT_HERO_IMAGE_URL = '/src/assets/images/hero_collectibles_showcase_1795421220070.jpg';
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
+const PUBLIC_DIR = path.resolve(ROOT_DIR, 'public');
+const PUBLIC_STORE_DATA_PATH = path.resolve(PUBLIC_DIR, 'store-data.json');
 const SEED_DATA_DIR = path.resolve(ROOT_DIR, 'data');
 const SEED_UPLOADS_DIR = path.resolve(SEED_DATA_DIR, 'uploads');
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
@@ -120,6 +122,21 @@ function hashSecret(secret: string, salt?: string): { salt: string; hash: string
 
 function verifySecret(secret: string, salt: string, expectedHash: string): boolean {
   const derivedHex = crypto.scryptSync(secret, salt, 64).toString('hex');
+  const a = Buffer.from(derivedHex, 'hex');
+  const b = Buffer.from(expectedHash, 'hex');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function verifyPbkdf2Secret(
+  secret: string,
+  salt: string,
+  expectedHash: string,
+  iterations = 10000,
+): boolean {
+  if (!secret || !salt || !expectedHash) return false;
+  const safeIterations = Math.min(200000, Math.max(1000, Math.floor(iterations)));
+  const derivedHex = crypto.pbkdf2Sync(secret, salt, safeIterations, 32, 'sha256').toString('hex');
   const a = Buffer.from(derivedHex, 'hex');
   const b = Buffer.from(expectedHash, 'hex');
   if (a.length !== b.length) return false;
@@ -281,7 +298,13 @@ let dbState = ensureStorage();
 
 function isSafeImageUrl(url: string): boolean {
   if (!url) return false;
-  if (url.startsWith('/src/assets/images/') || url.startsWith('/api/uploads/')) {
+  if (
+    url.startsWith('/src/assets/images/') ||
+    url.startsWith('/api/uploads/') ||
+    url.startsWith('data:image/png;base64,') ||
+    url.startsWith('data:image/jpeg;base64,') ||
+    url.startsWith('data:image/webp;base64,')
+  ) {
     return !url.includes('..');
   }
   try {
@@ -492,7 +515,7 @@ function detectImageExtension(buf: Buffer): { ext: '.png' | '.jpg' | '.webp'; mi
 }
 
 const app = express();
-const jsonParser = express.json({ limit: '7mb' });
+const jsonParser = express.json({ limit: '25mb' });
 app.use((req, res, next) => {
   if (req.body !== undefined) {
     if (typeof req.body === 'string' && req.headers['content-type']?.includes('application/json')) {
@@ -751,18 +774,104 @@ app.post('/api/owner/login', (req, res) => {
     return;
   }
 
-  if (!dbState.ownerCredential) {
-    res.status(409).json({ error: 'Owner vault has not been set up yet.' });
+  // Prefer public/store-data.json PBKDF2 credential when present
+  let verifiedAgainstStoreFile = false;
+  try {
+    if (fs.existsSync(PUBLIC_STORE_DATA_PATH)) {
+      const rawStore = JSON.parse(fs.readFileSync(PUBLIC_STORE_DATA_PATH, 'utf8')) as {
+        ownerCredential?: { salt?: string; hash?: string; iterations?: number } | null;
+      };
+      const cred = rawStore?.ownerCredential;
+      if (cred?.salt && cred?.hash) {
+        if (verifyPbkdf2Secret(password, cred.salt, cred.hash, cred.iterations ?? 10000)) {
+          verifiedAgainstStoreFile = true;
+        } else {
+          res.status(401).json({ error: 'Incorrect owner password.' });
+          return;
+        }
+      }
+    }
+  } catch {
+    // Fall back to vault.json credential if store-data.json cannot be parsed
+  }
+
+  if (!verifiedAgainstStoreFile) {
+    if (!dbState.ownerCredential) {
+      res.status(409).json({ error: 'Owner vault has not been set up yet.' });
+      return;
+    }
+
+    const ok = verifySecret(password, dbState.ownerCredential.salt, dbState.ownerCredential.hash);
+    if (!ok) {
+      res.status(401).json({ error: 'Incorrect owner password.' });
+      return;
+    }
+  }
+
+  const token = signToken({ role: 'owner' }, 60 * 60 * 8);
+  res.json({ token });
+});
+
+// Write static storefront data directly to public/store-data.json (Owner Only)
+app.post('/api/owner/store-data', requireOwnerAuth, (req, res) => {
+  if (!PUBLIC_STORE_DATA_PATH.startsWith(PUBLIC_DIR + path.sep)) {
+    res.status(400).json({ error: 'Invalid destination path.' });
+    return;
+  }
+  if (!isDirectoryWritable(PUBLIC_DIR)) {
+    res.status(503).json({ error: 'Site files are read-only in this environment.' });
     return;
   }
 
-  const ok = verifySecret(password, dbState.ownerCredential.salt, dbState.ownerCredential.hash);
-  if (!ok) {
-    res.status(401).json({ error: 'Incorrect owner password.' });
+  const body = req.body as Record<string, unknown> | undefined;
+  if (!body || typeof body !== 'object' || !Array.isArray(body.inventory)) {
+    res.status(400).json({ error: 'Invalid store-data payload.' });
     return;
   }
-  const token = signToken({ role: 'owner' }, 60 * 60 * 8);
-  res.json({ token });
+
+  const heroRaw = sanitizeString(body.heroImageUrl, 2_500_000);
+  const heroImageUrl = heroRaw && isSafeImageUrl(heroRaw) ? heroRaw : DEFAULT_HERO_IMAGE_URL;
+
+  const cleanInventory = [];
+  for (const raw of body.inventory) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const title = sanitizeString(item.title, 140);
+    if (!title) continue;
+    const imgRaw = sanitizeString(item.imageUrl, 2_500_000);
+    cleanInventory.push({
+      id: sanitizeString(item.id, 64) || `item-${crypto.randomUUID().slice(0, 8)}`,
+      sku: sanitizeString(item.sku, 40) || `ITM-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      title,
+      category: sanitizeString(item.category, 60) || 'Figures',
+      sellPrice: sanitizePositiveNumber(item.sellPrice, 0),
+      quantity: sanitizeInt(item.quantity, 0),
+      condition: sanitizeString(item.condition, 40),
+      imageUrl: imgRaw && isSafeImageUrl(imgRaw) ? imgRaw : '',
+      description: sanitizeString(item.description, 600),
+      featured: Boolean(item.featured),
+      createdAt: sanitizeString(item.createdAt, 40) || new Date().toISOString(),
+    });
+  }
+
+  const cleanRules = Array.isArray(body.discountRules) ? body.discountRules : [];
+  const updatedAt = sanitizeString(body.updatedAt, 40) || new Date().toISOString();
+
+  const sanitizedPayload = {
+    version: typeof body.version === 'number' ? body.version : 2,
+    updatedAt,
+    ownerCredential:
+      body.ownerCredential && typeof body.ownerCredential === 'object' ? body.ownerCredential : null,
+    heroImageUrl,
+    inventory: cleanInventory,
+    discountRules: cleanRules,
+    encryptedVault:
+      body.encryptedVault && typeof body.encryptedVault === 'object' ? body.encryptedVault : null,
+  };
+
+  fs.mkdirSync(PUBLIC_DIR, { recursive: true });
+  writeAtomicJson(PUBLIC_STORE_DATA_PATH, JSON.stringify(sanitizedPayload, null, 2));
+  res.json({ ok: true, updatedAt });
 });
 
 // Change Owner Password

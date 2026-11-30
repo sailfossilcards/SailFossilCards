@@ -4,12 +4,14 @@ import {
   Download,
   Edit3,
   FolderUp,
+  GitBranch,
   Key,
   Lock,
   Minus,
   Plus,
   Receipt,
   RotateCcw,
+  Save,
   Search,
   Star,
   Trash2,
@@ -25,6 +27,7 @@ import {
   fetchOwnerUploads,
   importStoreOrBackupFile,
   resetDraftToPublished,
+  syncStoreDataToFile,
   updateInventoryItem,
   updateReceiptStatus,
   updateStorefrontHeroImage,
@@ -82,6 +85,7 @@ export function OwnerVault({
   const [heroFeedback, setHeroFeedback] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [importingBackup, setImportingBackup] = useState(false);
+  const [savingToFile, setSavingToFile] = useState(false);
   const [tplName, setTplName] = useState('');
   const [tplImageUrl, setTplImageUrl] = useState('');
   const [uploadingTpl, setUploadingTpl] = useState(false);
@@ -123,6 +127,28 @@ export function OwnerVault({
     onCatalogChanged();
   }
 
+  async function handleSaveToSiteFile() {
+    setSavingToFile(true);
+    setError(null);
+    try {
+      const res = await syncStoreDataToFile(token);
+      if (res.writtenToFile) {
+        setBackupNotice(
+          'All changes saved to public/store-data.json! Reminder: publish your changes to GitHub so they show on your live site.',
+        );
+      } else {
+        setBackupNotice(
+          'Saved to this browser only because site files cannot be written from the deployed host. Edit & save inside the workspace preview, then publish to GitHub.',
+        );
+      }
+      refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save to site file.');
+    } finally {
+      setSavingToFile(false);
+    }
+  }
+
   async function handleExportStoreData() {
     try {
       const snapshot = await exportPublishableStoreData(token);
@@ -137,9 +163,7 @@ export function OwnerVault({
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setBackupNotice(
-        'Downloaded store-data.json! Drag and drop it into public/store-data.json in your site files (replacing the old file) to publish.',
-      );
+      setBackupNotice('Downloaded store-data.json backup copy.');
       refreshAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to generate store-data.json.');
@@ -260,7 +284,7 @@ export function OwnerVault({
       });
       const saved = await updateStorefrontHeroImage(token, uploaded.imageUrl);
       setHeroImageDraft(saved.heroImageUrl);
-      setHeroFeedback('Front page image updated. Download store-data.json when ready to publish.');
+      setHeroFeedback('Front page image saved to public/store-data.json — publish to GitHub to show on the live site.');
       refreshAll();
     } catch (err) {
       setHeroFeedback(err instanceof Error ? err.message : 'Unable to upload hero image.');
@@ -275,7 +299,7 @@ export function OwnerVault({
     try {
       const saved = await updateStorefrontHeroImage(token, urlToSave.trim());
       setHeroImageDraft(saved.heroImageUrl);
-      setHeroFeedback('Front page image updated. Download store-data.json when ready to publish.');
+      setHeroFeedback('Front page image saved to public/store-data.json — publish to GitHub to show on the live site.');
       refreshAll();
     } catch (err) {
       setHeroFeedback(err instanceof Error ? err.message : 'Unable to save front page image.');
@@ -419,6 +443,100 @@ export function OwnerVault({
 
   return (
     <main className="max-w-[1280px] mx-auto px-6 py-8 pb-20 space-y-8">
+      {/* Top GitHub Publish Reminder & Direct File Save */}
+      <section
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDraggingJson(true);
+        }}
+        onDragLeave={() => setDraggingJson(false)}
+        onDrop={handleDropJsonFile}
+        className={`rounded-lg border p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors ${
+          draggingJson
+            ? 'bg-[#FFF5F4] border-[#C83226]'
+            : data.fileSyncAvailable
+            ? 'bg-[#FFFBEB] border-[#F59E0B]/60'
+            : 'bg-white border-[#E5E5E0]'
+        }`}
+      >
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <GitBranch
+              className={`w-4 h-4 shrink-0 ${
+                data.fileSyncAvailable ? 'text-[#B45309]' : 'text-[#5C5C58]'
+              }`}
+              aria-hidden="true"
+            />
+            <span
+              className={`text-xs font-bold ${
+                data.fileSyncAvailable ? 'text-[#92400E]' : 'text-[#141413]'
+              }`}
+            >
+              {data.fileSyncAvailable
+                ? 'Reminder: Publish your changes to GitHub so they show on the live site.'
+                : 'Reminder: Changes here are saved in this browser only.'}
+            </span>
+            {data.publishedUpdatedAt && (
+              <span className="text-[11px] text-[#5C5C58] font-mono">
+                · Saved to file {formatDateTime(data.publishedUpdatedAt)}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[#5C5C58]">
+            {data.fileSyncAvailable ? (
+              <>
+                Clicking <strong className="text-[#141413]">Save</strong> writes all inventory, photos,
+                templates, discounts, and receipts directly to{' '}
+                <code className="px-1.5 py-0.5 bg-white/80 border border-[#E5E5E0] rounded text-[11px] font-mono text-[#141413]">
+                  public/store-data.json
+                </code>
+                . Remember to <strong className="text-[#141413]">publish/push to GitHub</strong> afterward so
+                visitors see your updates.
+              </>
+            ) : (
+              <>
+                To update{' '}
+                <code className="px-1.5 py-0.5 bg-[#F6F6F4] border border-[#E5E5E0] rounded text-[11px] font-mono text-[#141413]">
+                  public/store-data.json
+                </code>{' '}
+                for all visitors, make and save your edits in the workspace preview and publish to GitHub.
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {data.hasUnpublishedChanges && (
+            <button
+              type="button"
+              onClick={handleResetDraft}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#5C5C58] hover:text-[#141413] bg-white border border-[#D4D4CE] rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Reset Draft</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleSaveToSiteFile}
+            disabled={savingToFile}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C83226] hover:bg-[#AE291F] disabled:opacity-60 rounded-md cursor-pointer whitespace-nowrap"
+          >
+            <Save className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{savingToFile ? 'Saving...' : 'Save to Site File'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportStoreData}
+            title="Optional backup download"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#141413] bg-white border border-[#D4D4CE] hover:border-[#141413] rounded-md cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Backup JSON</span>
+          </button>
+        </div>
+      </section>
+
       {/* Workspace Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-[#E5E5E0]">
         <div>
@@ -445,11 +563,12 @@ export function OwnerVault({
 
           <button
             type="button"
-            onClick={handleExportStoreData}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#141413] hover:bg-[#2A2A28] rounded-md cursor-pointer whitespace-nowrap shrink-0"
+            onClick={handleSaveToSiteFile}
+            disabled={savingToFile}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#141413] hover:bg-[#2A2A28] disabled:opacity-60 rounded-md cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Download store-data.json</span>
+            <Save className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{savingToFile ? 'Saving...' : 'Save'}</span>
           </button>
 
           <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#141413] bg-white border border-[#D4D4CE] hover:border-[#141413] rounded-md cursor-pointer whitespace-nowrap shrink-0">
@@ -485,72 +604,6 @@ export function OwnerVault({
           </button>
         </div>
       </div>
-
-      {/* Static File Publishing Guide & Dropzone */}
-      <section
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDraggingJson(true);
-        }}
-        onDragLeave={() => setDraggingJson(false)}
-        onDrop={handleDropJsonFile}
-        className={`rounded-lg border p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors ${
-          draggingJson
-            ? 'bg-[#FFF5F4] border-[#C83226]'
-            : data.hasUnpublishedChanges
-            ? 'bg-[#FFFBEB] border-[#F59E0B]/50'
-            : 'bg-white border-[#E5E5E0]'
-        }`}
-      >
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span
-              className={`text-xs font-semibold ${
-                data.hasUnpublishedChanges ? 'text-[#B45309]' : 'text-[#157347]'
-              }`}
-            >
-              {data.hasUnpublishedChanges
-                ? 'Unpublished changes ready to export'
-                : 'Synced with public/store-data.json'}
-            </span>
-            {data.publishedUpdatedAt && (
-              <span className="text-[11px] text-[#5C5C58] font-mono">
-                · Last published {formatDateTime(data.publishedUpdatedAt)}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-[#5C5C58]">
-            To update your live site without a server: edit your stock, photos, or discounts here, click{' '}
-            <strong className="text-[#141413]">Download store-data.json</strong>, and drag &amp; drop that file into{' '}
-            <code className="px-1.5 py-0.5 bg-[#F6F6F4] border border-[#E5E5E0] rounded text-[11px] font-mono text-[#141413]">
-              public/store-data.json
-            </code>{' '}
-            in your site files (replacing the existing file). You can also drag a saved{' '}
-            <code className="font-mono text-[11px]">store-data.json</code> file here to load it.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          {data.hasUnpublishedChanges && (
-            <button
-              type="button"
-              onClick={handleResetDraft}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#5C5C58] hover:text-[#141413] bg-white border border-[#D4D4CE] rounded-md cursor-pointer whitespace-nowrap"
-            >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Reset Draft</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleExportStoreData}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C83226] hover:bg-[#AE291F] rounded-md cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Download store-data.json</span>
-          </button>
-        </div>
-      </section>
 
       {backupNotice && (
         <div className="p-3.5 bg-white border border-[#157347]/40 rounded-md flex items-center justify-between gap-3 text-xs text-[#157347]">
