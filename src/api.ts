@@ -132,7 +132,7 @@ export async function deletePhotoTemplate(
 
 export async function syncStoreDataToFile(
   token: string,
-): Promise<{ writtenToFile: boolean; updatedAt: string }> {
+): Promise<{ writtenToFile: boolean; updatedAt: string; itemCount: number; errorReason?: string }> {
   return syncToSiteFileStatic(token);
 }
 

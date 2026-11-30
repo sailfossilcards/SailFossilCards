@@ -149,7 +149,9 @@ export interface OwnerDashboardResponse {
   photoTemplates: PhotoTemplate[];
   hasUnpublishedChanges?: boolean;
   publishedUpdatedAt?: string | null;
+  publishedItemCount?: number;
   fileSyncAvailable?: boolean;
+  lastFileSyncError?: string | null;
 }
 
 export interface UploadedImageAsset {

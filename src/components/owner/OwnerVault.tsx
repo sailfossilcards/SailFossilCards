@@ -134,16 +134,18 @@ export function OwnerVault({
       const res = await syncStoreDataToFile(token);
       if (res.writtenToFile) {
         setBackupNotice(
-          'All changes saved to public/store-data.json! Reminder: publish your changes to GitHub so they show on your live site.',
+          `Saved ${res.itemCount} item(s), photos, templates, and discounts directly to public/store-data.json! Reminder: publish your changes to GitHub so they show on your live site.`,
         );
       } else {
-        setBackupNotice(
-          'Saved to this browser only because site files cannot be written from the deployed host. Edit & save inside the workspace preview, then publish to GitHub.',
+        setError(
+          res.errorReason ||
+            'Saved to this browser only because site files cannot be written from the deployed host. Edit & save inside the AI Studio workspace preview, then publish to GitHub.',
         );
       }
       refreshAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save to site file.');
+      refreshAll();
     } finally {
       setSavingToFile(false);
     }
@@ -476,9 +478,12 @@ export function OwnerVault({
                 ? 'Reminder: Publish your changes to GitHub so they show on the live site.'
                 : 'Reminder: Changes here are saved in this browser only.'}
             </span>
+            <span className="text-[11px] text-[#141413] font-mono">
+              · File has {data.publishedItemCount ?? 0} item{(data.publishedItemCount ?? 0) === 1 ? '' : 's'}
+            </span>
             {data.publishedUpdatedAt && (
               <span className="text-[11px] text-[#5C5C58] font-mono">
-                · Saved to file {formatDateTime(data.publishedUpdatedAt)}
+                · Saved {formatDateTime(data.publishedUpdatedAt)}
               </span>
             )}
           </div>
@@ -495,11 +500,8 @@ export function OwnerVault({
               </>
             ) : (
               <>
-                To update{' '}
-                <code className="px-1.5 py-0.5 bg-[#F6F6F4] border border-[#E5E5E0] rounded text-[11px] font-mono text-[#141413]">
-                  public/store-data.json
-                </code>{' '}
-                for all visitors, make and save your edits in the workspace preview and publish to GitHub.
+                {data.lastFileSyncError ||
+                  'To update public/store-data.json for all visitors, make and save your edits in the AI Studio workspace preview and publish to GitHub.'}
               </>
             )}
           </p>
@@ -1431,7 +1433,14 @@ export function OwnerVault({
             setFormOpen(false);
             setEditingItem(null);
           }}
-          onSaved={refreshAll}
+          onSaved={() => {
+            if (data.fileSyncAvailable) {
+              setBackupNotice(
+                'Inventory saved directly to public/store-data.json! Reminder: publish your changes to GitHub so they show on your live site.',
+              );
+            }
+            refreshAll();
+          }}
         />
       )}
 

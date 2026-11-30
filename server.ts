@@ -538,6 +538,17 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+// Always serve public/store-data.json directly from disk with no caching
+app.get('/store-data.json', (_req, res) => {
+  if (!fs.existsSync(PUBLIC_STORE_DATA_PATH)) {
+    res.status(404).json({ error: 'store-data.json not found.' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.sendFile(PUBLIC_STORE_DATA_PATH);
+});
+
 // Serve safely confined uploaded images
 app.get('/api/uploads/:filename', (req, res) => {
   const filename = req.params.filename;
@@ -870,9 +881,16 @@ app.post('/api/owner/store-data', requireOwnerAuth, (req, res) => {
       body.encryptedVault && typeof body.encryptedVault === 'object' ? body.encryptedVault : null,
   };
 
+  const serialized = JSON.stringify(sanitizedPayload, null, 2);
   fs.mkdirSync(PUBLIC_DIR, { recursive: true });
-  writeAtomicJson(PUBLIC_STORE_DATA_PATH, JSON.stringify(sanitizedPayload, null, 2));
-  res.json({ ok: true, updatedAt });
+  writeAtomicJson(PUBLIC_STORE_DATA_PATH, serialized);
+
+  const distDir = path.resolve(ROOT_DIR, 'dist');
+  if (fs.existsSync(distDir) && isDirectoryWritable(distDir)) {
+    writeAtomicJson(path.resolve(distDir, 'store-data.json'), serialized);
+  }
+
+  res.json({ ok: true, updatedAt, itemCount: cleanInventory.length });
 });
 
 // Change Owner Password

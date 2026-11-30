@@ -118,6 +118,8 @@ let activeAdminSession: {
   token: string;
   password: string;
   serverOwnerToken: string | null;
+  draft: AdminWorkingDraft | null;
+  lastFileSyncError: string | null;
 } | null = null;
 
 function roundCurrency(value: number): number {
@@ -433,7 +435,7 @@ export async function loadPublishedStoreData(forceRefresh = false): Promise<Publ
     return cachedPublishedFetch.data;
   }
 
-  const base = import.meta.env.BASE_URL || '/';
+  const base = import.meta.env?.BASE_URL || '/';
   const normalizedBase = base.endsWith('/') ? base : `${base}/`;
   const candidateUrls = Array.from(
     new Set([`${normalizedBase}store-data.json`, './store-data.json', '/store-data.json']),
@@ -482,7 +484,13 @@ function writeLocalAdminDraft(draft: AdminWorkingDraft): void {
   try {
     localStorage.setItem(ADMIN_DRAFT_STORAGE_KEY, JSON.stringify(draft));
   } catch {
-    // ignore storage quota errors gracefully
+    // If base64 uploadedImages push localStorage past 5MB quota, persist core inventory/rules/templates without the upload cache
+    try {
+      const compact: AdminWorkingDraft = { ...draft, uploadedImages: [] };
+      localStorage.setItem(ADMIN_DRAFT_STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // ignore storage quota errors gracefully — activeAdminSession.draft remains authoritative in memory
+    }
   }
 }
 
@@ -510,6 +518,8 @@ function assertAdminSession(token: string): {
   token: string;
   password: string;
   serverOwnerToken: string | null;
+  draft: AdminWorkingDraft | null;
+  lastFileSyncError: string | null;
 } {
   if (!activeAdminSession || activeAdminSession.token !== token) {
     const err = new Error('Session expired or invalid. Please sign in again.') as Error & {
@@ -521,20 +531,33 @@ function assertAdminSession(token: string): {
   return activeAdminSession;
 }
 
-async function tryLoginServerOwner(password: string): Promise<string | null> {
+async function tryLoginServerOwner(
+  password: string,
+): Promise<{ token: string | null; isServerAvailable: boolean; error?: string }> {
   try {
     const res = await fetch('/api/owner/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password }),
     });
-    if (!res.ok) return null;
     const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('json')) return null;
-    const data = (await res.json()) as { token?: unknown };
-    return typeof data?.token === 'string' && data.token.length > 0 ? data.token : null;
+    if (!contentType.includes('json')) {
+      return { token: null, isServerAvailable: false };
+    }
+    const data = (await res.json()) as { token?: unknown; error?: unknown };
+    if (!res.ok) {
+      return {
+        token: null,
+        isServerAvailable: true,
+        error: typeof data?.error === 'string' ? data.error : `Login failed (${res.status})`,
+      };
+    }
+    return {
+      token: typeof data?.token === 'string' && data.token.length > 0 ? data.token : null,
+      isServerAvailable: true,
+    };
   } catch {
-    return null;
+    return { token: null, isServerAvailable: false };
   }
 }
 
@@ -640,6 +663,10 @@ async function hydrateDraftFromPublished(
 
 async function getWorkingDraft(token: string): Promise<AdminWorkingDraft> {
   const session = assertAdminSession(token);
+  if (session.draft) {
+    return session.draft;
+  }
+
   const published = await loadPublishedStoreData();
   const existing = readLocalAdminDraft();
 
@@ -650,13 +677,16 @@ async function getWorkingDraft(token: string): Promise<AdminWorkingDraft> {
     const draftBaseTime = existing.basePublishedAt ? Date.parse(existing.basePublishedAt) || 0 : 0;
     if (!existing.dirty && publishedTime > draftBaseTime) {
       const fresh = await hydrateDraftFromPublished(published, session.password);
+      session.draft = fresh;
       writeLocalAdminDraft(fresh);
       return fresh;
     }
+    session.draft = existing;
     return existing;
   }
 
   const hydrated = await hydrateDraftFromPublished(published, session.password);
+  session.draft = hydrated;
   writeLocalAdminDraft(hydrated);
   return hydrated;
 }
@@ -667,13 +697,16 @@ function saveWorkingDraft(draft: AdminWorkingDraft, markDirty = true): AdminWork
     updatedAt: new Date().toISOString(),
     dirty: markDirty ? true : draft.dirty,
   };
+  if (activeAdminSession) {
+    activeAdminSession.draft = next;
+  }
   writeLocalAdminDraft(next);
   return next;
 }
 
 export async function fetchCatalogStatic(discountToken: string | null): Promise<CatalogResponse> {
   const published = await loadPublishedStoreData();
-  const localDraft = activeAdminSession ? readLocalAdminDraft() : null;
+  const localDraft = activeAdminSession ? activeAdminSession.draft ?? readLocalAdminDraft() : null;
 
   const sourceInventory: StoredPublicInventoryItem[] = localDraft
     ? localDraft.inventory
@@ -726,7 +759,7 @@ export async function unlockDiscountPasswordStatic(password: string): Promise<{
   }
 
   const published = await loadPublishedStoreData();
-  const localDraft = activeAdminSession ? readLocalAdminDraft() : null;
+  const localDraft = activeAdminSession ? activeAdminSession.draft ?? readLocalAdminDraft() : null;
   const rules = localDraft ? localDraft.discountRules : published.discountRules;
   const items = localDraft ? localDraft.inventory : published.inventory;
 
@@ -766,7 +799,7 @@ export async function generateOrderReceiptStatic(
   discountToken: string | null,
 ): Promise<{ receipt: OrderReceipt }> {
   const published = await loadPublishedStoreData();
-  const localDraft = activeAdminSession ? readLocalAdminDraft() : null;
+  const localDraft = activeAdminSession ? activeAdminSession.draft ?? readLocalAdminDraft() : null;
   const sourceInventory = localDraft ? localDraft.inventory : published.inventory;
   const sourceRules = localDraft ? localDraft.discountRules : published.discountRules;
 
@@ -888,13 +921,19 @@ export async function setupOwnerPasswordStatic(password: string): Promise<{ toke
   };
 
   const token = `adm-${randomHex(24)}`;
-  const serverOwnerToken = await tryLoginServerOwner(clean);
-  activeAdminSession = { token, password: clean, serverOwnerToken };
+  const serverLogin = await tryLoginServerOwner(clean);
+  activeAdminSession = {
+    token,
+    password: clean,
+    serverOwnerToken: serverLogin.token,
+    draft: null,
+    lastFileSyncError: serverLogin.error ?? null,
+  };
 
   const draft = await hydrateDraftFromPublished(published, clean);
   draft.ownerCredential = ownerCredential;
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { token };
 }
 
@@ -918,12 +957,19 @@ export async function loginOwnerStatic(password: string): Promise<{ token: strin
   }
 
   const token = `adm-${randomHex(24)}`;
-  const serverOwnerToken = await tryLoginServerOwner(clean);
-  activeAdminSession = { token, password: clean, serverOwnerToken };
+  const serverLogin = await tryLoginServerOwner(clean);
+  activeAdminSession = {
+    token,
+    password: clean,
+    serverOwnerToken: serverLogin.token,
+    draft: null,
+    lastFileSyncError: serverLogin.error ?? null,
+  };
 
   // Ensure draft is hydrated if none exists yet or if published store-data.json is newer and draft isn't dirty
   if (!existingDraft) {
     const hydrated = await hydrateDraftFromPublished(published, clean);
+    activeAdminSession.draft = hydrated;
     writeLocalAdminDraft(hydrated);
   } else {
     const publishedTime = published.updatedAt ? Date.parse(published.updatedAt) || 0 : 0;
@@ -932,7 +978,10 @@ export async function loginOwnerStatic(password: string): Promise<{ token: strin
       : 0;
     if (!existingDraft.dirty && publishedTime > draftBaseTime) {
       const hydrated = await hydrateDraftFromPublished(published, clean);
+      activeAdminSession.draft = hydrated;
       writeLocalAdminDraft(hydrated);
+    } else {
+      activeAdminSession.draft = existingDraft;
     }
   }
 
@@ -968,15 +1017,15 @@ export async function changeOwnerPasswordStatic(
     iterations: nextCred.iterations,
     updatedAt: new Date().toISOString(),
   };
-  saveWorkingDraft(draft, true);
+  const saved = saveWorkingDraft(draft, true);
   if (activeAdminSession) {
     activeAdminSession.password = cleanNew;
   }
-  await syncToSiteFileStatic(token);
+  await syncToSiteFileStatic(token, saved);
   if (activeAdminSession) {
     const refreshed = await tryLoginServerOwner(cleanNew);
-    if (refreshed) {
-      activeAdminSession.serverOwnerToken = refreshed;
+    if (refreshed.token) {
+      activeAdminSession.serverOwnerToken = refreshed.token;
     }
   }
   return { ok: true };
@@ -985,7 +1034,7 @@ export async function changeOwnerPasswordStatic(
 export async function fetchOwnerDashboardStatic(token: string): Promise<OwnerDashboardResponse> {
   const session = assertAdminSession(token);
   const draft = await getWorkingDraft(token);
-  const published = await loadPublishedStoreData();
+  const published = await loadPublishedStoreData(true);
 
   const items: PrivateInventoryItem[] = draft.inventory.map((item) => ({
     ...computeItemWithDiscount(item, null),
@@ -1047,7 +1096,9 @@ export async function fetchOwnerDashboardStatic(token: string): Promise<OwnerDas
     photoTemplates: draft.photoTemplates,
     hasUnpublishedChanges: draft.dirty,
     publishedUpdatedAt: published.updatedAt || null,
+    publishedItemCount: published.inventory.length,
     fileSyncAvailable: Boolean(session.serverOwnerToken),
+    lastFileSyncError: session.lastFileSyncError,
   };
 }
 
@@ -1086,8 +1137,8 @@ export async function updateStorefrontHeroImageStatic(
     throw new Error('Hero image must be an uploaded photo or valid https:// URL.');
   }
   draft.heroImageUrl = nextUrl;
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { heroImageUrl: nextUrl };
 }
 
@@ -1109,8 +1160,8 @@ export async function createPhotoTemplateStatic(
     createdAt: new Date().toISOString(),
   };
   draft.photoTemplates.unshift(created);
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { template: created };
 }
 
@@ -1122,8 +1173,8 @@ export async function deletePhotoTemplateStatic(
   const idx = draft.photoTemplates.findIndex((t) => t.id === id);
   if (idx === -1) throw new Error('Photo template not found.');
   draft.photoTemplates.splice(idx, 1);
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { ok: true };
 }
 
@@ -1186,8 +1237,8 @@ export async function createInventoryItemStatic(
   };
 
   draft.inventory.unshift(created);
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { item: created };
 }
 
@@ -1256,8 +1307,8 @@ export async function updateInventoryItemStatic(
     existing.imageUrl = url;
   }
 
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { item: existing };
 }
 
@@ -1277,8 +1328,8 @@ export async function deleteInventoryItemStatic(
     }
   }
 
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { ok: true };
 }
 
@@ -1398,8 +1449,8 @@ export async function createDiscountRuleStatic(
   };
 
   draft.discountRules.unshift(created);
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { rule: created as unknown as DiscountRuleOwnerView };
 }
 
@@ -1430,8 +1481,8 @@ export async function updateDiscountRuleStatic(
     rule.codeHint = maskPasswordHint(parsed.password);
   }
 
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { rule: rule as unknown as DiscountRuleOwnerView };
 }
 
@@ -1444,8 +1495,8 @@ export async function toggleDiscountRuleStatic(
   const rule = draft.discountRules.find((r) => r.id === id);
   if (!rule) throw new Error('Discount rule not found.');
   rule.active = Boolean(active);
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { ok: true, active: rule.active };
 }
 
@@ -1457,8 +1508,8 @@ export async function deleteDiscountRuleStatic(
   const idx = draft.discountRules.findIndex((r) => r.id === id);
   if (idx === -1) throw new Error('Discount rule not found.');
   draft.discountRules.splice(idx, 1);
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { ok: true };
 }
 
@@ -1488,8 +1539,8 @@ export async function updateReceiptStatusStatic(
   }
 
   receipt.status = status;
-  saveWorkingDraft(draft, true);
-  await syncToSiteFileStatic(token);
+  const saved = saveWorkingDraft(draft, true);
+  await syncToSiteFileStatic(token, saved);
   return { receipt };
 }
 
@@ -1549,9 +1600,11 @@ async function createPublishablePayloadStatic(
 
 export async function syncToSiteFileStatic(
   token: string,
-): Promise<{ writtenToFile: boolean; updatedAt: string }> {
+  explicitDraft?: AdminWorkingDraft,
+): Promise<{ writtenToFile: boolean; updatedAt: string; itemCount: number; errorReason?: string }> {
   const session = assertAdminSession(token);
-  const draft = await getWorkingDraft(token);
+  const draft = explicitDraft ?? (await getWorkingDraft(token));
+  session.draft = draft;
   const now = new Date().toISOString();
   const payload = await createPublishablePayloadStatic(session.password, draft, now);
 
@@ -1568,39 +1621,80 @@ export async function syncToSiteFileStatic(
     });
 
   let serverToken = session.serverOwnerToken;
+  let serverReachable = Boolean(serverToken);
   if (!serverToken) {
-    serverToken = await tryLoginServerOwner(session.password);
-    if (serverToken && activeAdminSession) {
-      activeAdminSession.serverOwnerToken = serverToken;
+    const loginAttempt = await tryLoginServerOwner(session.password);
+    serverReachable = loginAttempt.isServerAvailable;
+    if (loginAttempt.token) {
+      serverToken = loginAttempt.token;
+      if (activeAdminSession) {
+        activeAdminSession.serverOwnerToken = loginAttempt.token;
+      }
+    } else if (loginAttempt.isServerAvailable && loginAttempt.error) {
+      session.lastFileSyncError = loginAttempt.error;
+      throw new Error(`Could not write to public/store-data.json: ${loginAttempt.error}`);
     }
   }
 
   if (serverToken) {
+    let res: Response;
     try {
-      let res = await postPayload(serverToken);
+      res = await postPayload(serverToken);
       if (res.status === 401) {
         const refreshed = await tryLoginServerOwner(session.password);
-        if (refreshed && activeAdminSession) {
-          activeAdminSession.serverOwnerToken = refreshed;
-          res = await postPayload(refreshed);
-        }
-      }
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('json')) {
-        const data = (await res.json()) as { ok?: boolean };
-        if (data?.ok) {
-          draft.basePublishedAt = now;
-          draft.dirty = false;
-          writeLocalAdminDraft(draft);
-          return { writtenToFile: true, updatedAt: now };
+        if (refreshed.token && activeAdminSession) {
+          activeAdminSession.serverOwnerToken = refreshed.token;
+          res = await postPayload(refreshed.token);
         }
       }
     } catch {
-      // Static deployment or read-only environment: keep browser draft intact
+      const msg = 'Network error contacting the workspace server to write public/store-data.json.';
+      session.lastFileSyncError = msg;
+      throw new Error(msg);
     }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('json')) {
+      const msg =
+        'Workspace file server was not found at this URL. Open the AI Studio preview workspace to write directly to public/store-data.json.';
+      session.lastFileSyncError = msg;
+      return {
+        writtenToFile: false,
+        updatedAt: now,
+        itemCount: payload.inventory.length,
+        errorReason: msg,
+      };
+    }
+
+    const data = (await res.json()) as { ok?: boolean; error?: string; itemCount?: number };
+    if (!res.ok || !data?.ok) {
+      const errMsg = data?.error || `Server returned status ${res.status}`;
+      session.lastFileSyncError = errMsg;
+      throw new Error(`Failed to write public/store-data.json: ${errMsg}`);
+    }
+
+    draft.basePublishedAt = now;
+    draft.dirty = false;
+    session.draft = draft;
+    session.lastFileSyncError = null;
+    writeLocalAdminDraft(draft);
+    return {
+      writtenToFile: true,
+      updatedAt: now,
+      itemCount: typeof data.itemCount === 'number' ? data.itemCount : payload.inventory.length,
+    };
   }
 
-  return { writtenToFile: false, updatedAt: now };
+  const staticMsg = serverReachable
+    ? 'Unable to authenticate with the workspace file server.'
+    : 'You are viewing the static deployed site where files cannot be edited directly. Open the AI Studio preview workspace to add items and push to GitHub.';
+  session.lastFileSyncError = staticMsg;
+  return {
+    writtenToFile: false,
+    updatedAt: now,
+    itemCount: payload.inventory.length,
+    errorReason: staticMsg,
+  };
 }
 
 export async function buildPublishableStoreDataStatic(
@@ -1679,8 +1773,8 @@ export async function importStoreOrBackupFileStatic(
     draft.receipts = receipts;
     draft.photoTemplates = photoTemplates;
     draft.uploadedImages = uploadedImages;
-    saveWorkingDraft(draft, true);
-    await syncToSiteFileStatic(token);
+    const saved = saveWorkingDraft(draft, true);
+    await syncToSiteFileStatic(token, saved);
     return { restoredItems: draft.inventory.length };
   }
 
@@ -1724,8 +1818,8 @@ export async function importStoreOrBackupFileStatic(
         (t) => t && typeof t.name === 'string' && isSafeImageUrl(t.imageUrl),
       );
     }
-    saveWorkingDraft(draft, true);
-    await syncToSiteFileStatic(token);
+    const saved = saveWorkingDraft(draft, true);
+    await syncToSiteFileStatic(token, saved);
     return { restoredItems: draft.inventory.length };
   }
 
@@ -1737,5 +1831,7 @@ export async function resetDraftToPublishedStatic(token: string): Promise<void> 
   clearLocalAdminDraft();
   const published = await loadPublishedStoreData(true);
   const hydrated = await hydrateDraftFromPublished(published, session.password);
+  session.draft = hydrated;
+  session.lastFileSyncError = null;
   writeLocalAdminDraft(hydrated);
 }
