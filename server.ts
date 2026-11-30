@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type {
@@ -74,7 +75,29 @@ interface VaultDatabase {
 const DEFAULT_HERO_IMAGE_URL = '/src/assets/images/hero_collectibles_showcase_1795421220070.jpg';
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
-const DATA_DIR = path.resolve(ROOT_DIR, 'data');
+const SEED_DATA_DIR = path.resolve(ROOT_DIR, 'data');
+const SEED_UPLOADS_DIR = path.resolve(SEED_DATA_DIR, 'uploads');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+
+function isDirectoryWritable(dirPath: string): boolean {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true });
+    const probe = path.resolve(
+      dirPath,
+      `.write-probe-${process.pid}-${crypto.randomBytes(4).toString('hex')}`,
+    );
+    fs.writeFileSync(probe, 'ok', 'utf8');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const DATA_DIR =
+  !IS_SERVERLESS && isDirectoryWritable(SEED_DATA_DIR)
+    ? SEED_DATA_DIR
+    : path.resolve(os.tmpdir(), 'sail-fossil-data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const DB_PATH = path.resolve(DATA_DIR, 'vault.json');
 const RUNTIME_DB_PATH = path.resolve(DATA_DIR, 'vault-runtime.json');
@@ -189,7 +212,18 @@ function ensureStorage(): VaultDatabase {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-  const candidates = [RUNTIME_DB_PATH, DB_PATH, BACKUP_DB_PATH]
+  const candidatePaths = Array.from(
+    new Set([
+      RUNTIME_DB_PATH,
+      DB_PATH,
+      BACKUP_DB_PATH,
+      path.resolve(SEED_DATA_DIR, 'vault-runtime.json'),
+      path.resolve(SEED_DATA_DIR, 'vault.json'),
+      path.resolve(SEED_DATA_DIR, 'vault.backup.json'),
+    ]),
+  );
+
+  const candidates = candidatePaths
     .map((p) => readDatabaseCandidate(p))
     .filter((entry): entry is { db: VaultDatabase; mtimeMs: number } => entry !== null);
 
@@ -458,7 +492,22 @@ function detectImageExtension(buf: Buffer): { ext: '.png' | '.jpg' | '.webp'; mi
 }
 
 const app = express();
-app.use(express.json({ limit: '7mb' }));
+const jsonParser = express.json({ limit: '7mb' });
+app.use((req, res, next) => {
+  if (req.body !== undefined) {
+    if (typeof req.body === 'string' && req.headers['content-type']?.includes('application/json')) {
+      try {
+        req.body = JSON.parse(req.body);
+      } catch {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+    }
+    next();
+    return;
+  }
+  jsonParser(req, res, next);
+});
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -472,14 +521,22 @@ app.get('/api/uploads/:filename', (req, res) => {
     res.status(400).json({ error: 'Invalid image filename.' });
     return;
   }
-  const resolved = path.resolve(UPLOADS_DIR, filename);
-  if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
+  const searchDirs = UPLOADS_DIR === SEED_UPLOADS_DIR ? [UPLOADS_DIR] : [UPLOADS_DIR, SEED_UPLOADS_DIR];
+  let foundPath: string | null = null;
+  for (const dir of searchDirs) {
+    const resolved = path.resolve(dir, filename);
+    if (resolved.startsWith(dir + path.sep) && fs.existsSync(resolved)) {
+      foundPath = resolved;
+      break;
+    }
+  }
+  if (!foundPath) {
     res.status(404).json({ error: 'Image not found.' });
     return;
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'public, max-age=86400');
-  res.sendFile(resolved);
+  res.sendFile(foundPath);
 });
 
 // Public catalog (NEVER exposes costPrice, profit, or secret discount passwords)
@@ -855,21 +912,30 @@ app.post('/api/owner/upload-image', requireOwnerAuth, (req, res) => {
 // List Uploaded Images saved on disk (Owner Only)
 app.get('/api/owner/uploads', requireOwnerAuth, (_req, res) => {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-  const entries = fs.readdirSync(UPLOADS_DIR, { withFileTypes: true });
-  const images = entries
-    .filter((entry) => entry.isFile() && /^[a-f0-9-]{8,64}\.(png|jpg|webp)$/i.test(entry.name))
-    .map((entry) => {
-      const fullPath = path.resolve(UPLOADS_DIR, entry.name);
-      if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) return null;
+  const searchDirs = UPLOADS_DIR === SEED_UPLOADS_DIR ? [UPLOADS_DIR] : [UPLOADS_DIR, SEED_UPLOADS_DIR];
+  const seen = new Set<string>();
+  const collected: { filename: string; url: string; uploadedAt: string; mtimeMs: number }[] = [];
+
+  for (const dir of searchDirs) {
+    if (!fs.existsSync(dir)) continue;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^[a-f0-9-]{8,64}\.(png|jpg|webp)$/i.test(entry.name)) continue;
+      if (seen.has(entry.name)) continue;
+      const fullPath = path.resolve(dir, entry.name);
+      if (!fullPath.startsWith(dir + path.sep)) continue;
+      seen.add(entry.name);
       const stat = fs.statSync(fullPath);
-      return {
+      collected.push({
         filename: entry.name,
         url: `/api/uploads/${entry.name}`,
         uploadedAt: stat.mtime.toISOString(),
         mtimeMs: stat.mtimeMs,
-      };
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null)
+      });
+    }
+  }
+
+  const images = collected
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .map(({ filename, url, uploadedAt }) => ({ filename, url, uploadedAt }));
 
@@ -1518,10 +1584,51 @@ app.patch('/api/owner/receipts/:id', requireOwnerAuth, (req, res) => {
   res.json({ receipt });
 });
 
+// Ensure unmatched /api/* endpoints return JSON rather than HTML fallback
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+// Return JSON errors for API routes instead of Express's default HTML error page
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  const status =
+    typeof err === 'object' &&
+    err !== null &&
+    'status' in err &&
+    typeof (err as { status: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : 500;
+  if (req.path.startsWith('/api')) {
+    const message =
+      status === 413
+        ? 'Uploaded payload is too large.'
+        : status === 400
+        ? 'Invalid JSON request body.'
+        : 'Internal server error.';
+    res.status(status).json({ error: message });
+    return;
+  }
+  res.status(status).send('Internal server error.');
+});
+
 // Attach Vite dev middleware or serve production static files
 async function startServer(): Promise<void> {
-  if (process.env.NODE_ENV === 'production') {
-    const distDir = path.resolve(ROOT_DIR, 'dist');
+  const runningUnderTsx =
+    process.argv.some((arg) => arg.includes('tsx')) ||
+    process.execArgv.some((arg) => arg.includes('tsx')) ||
+    process.env.npm_lifecycle_event === 'dev';
+  const distDir = path.resolve(ROOT_DIR, 'dist');
+  const distIndexExists = fs.existsSync(path.resolve(distDir, 'index.html'));
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    process.env.npm_lifecycle_event === 'start' ||
+    (!runningUnderTsx && process.env.NODE_ENV !== 'development' && distIndexExists);
+
+  if (isProduction) {
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(distDir, 'index.html'));
@@ -1543,7 +1650,12 @@ async function startServer(): Promise<void> {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+export { app };
+export default app;
+
+if (!IS_SERVERLESS) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

@@ -15,7 +15,14 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
     try {
       data = JSON.parse(text);
     } catch {
-      throw new Error(res.statusText || 'Unexpected server response.');
+      const statusLabel = res.status ? ` (HTTP ${res.status})` : '';
+      const err = new Error(
+        res.statusText
+          ? `${res.statusText}${statusLabel}`
+          : `Unexpected server response${statusLabel}.`,
+      ) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
     }
   }
   if (!res.ok) {
