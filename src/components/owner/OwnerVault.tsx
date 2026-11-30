@@ -46,7 +46,7 @@ import { InventoryFormModal } from './InventoryFormModal';
 
 type OwnerTab = 'ledger' | 'storefront' | 'templates' | 'discounts' | 'receipts';
 
-const DEFAULT_HERO_IMAGE = '/src/assets/images/hero_collectibles_showcase_1795421220070.jpg';
+const DEFAULT_HERO_IMAGE = '/assets/aistudio/Pfp_test_4f751b2c.png';
 
 interface OwnerVaultProps {
   token: string;

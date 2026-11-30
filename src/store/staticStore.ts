@@ -26,8 +26,8 @@ import {
   type EncryptedVaultPayload,
 } from '../utils/cryptoClient';
 
-export const DEFAULT_HERO_IMAGE_URL =
-  '/src/assets/images/hero_collectibles_showcase_1795421220070.jpg';
+export const DEFAULT_HERO_IMAGE_URL = '/assets/aistudio/Pfp_test_4f751b2c.png';
+const LEGACY_HERO_IMAGE_URL = '/src/assets/images/hero_collectibles_showcase_1795421220070.jpg';
 
 const ADMIN_DRAFT_STORAGE_KEY = 'sfc_admin_draft_v2';
 const LEGACY_SNAPSHOT_KEY = 'sfc_owner_snapshot_v1';
@@ -144,6 +144,7 @@ function sanitizeInt(input: unknown, fallback = 0): number {
 export function isSafeImageUrl(url: string): boolean {
   if (!url) return false;
   if (
+    url.startsWith('/assets/aistudio/') ||
     url.startsWith('/src/assets/images/') ||
     url.startsWith('data:image/png;base64,') ||
     url.startsWith('data:image/jpeg;base64,') ||
@@ -310,7 +311,10 @@ function normalizePublishedData(raw: unknown): PublishedStoreDataFile {
   if (!raw || typeof raw !== 'object') return createEmptyPublishedData();
   const obj = raw as Record<string, unknown>;
   const heroRaw = sanitizeString(obj.heroImageUrl, 2_500_000);
-  const heroImageUrl = heroRaw && isSafeImageUrl(heroRaw) ? heroRaw : DEFAULT_HERO_IMAGE_URL;
+  const heroImageUrl =
+    heroRaw && heroRaw !== LEGACY_HERO_IMAGE_URL && isSafeImageUrl(heroRaw)
+      ? heroRaw
+      : DEFAULT_HERO_IMAGE_URL;
   const inventoryRaw = Array.isArray(obj.inventory) ? obj.inventory : [];
   const rulesRaw = Array.isArray(obj.discountRules) ? obj.discountRules : [];
 
@@ -465,6 +469,9 @@ function readLocalAdminDraft(): AdminWorkingDraft | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AdminWorkingDraft;
     if (!parsed || !Array.isArray(parsed.inventory)) return null;
+    if (parsed.heroImageUrl === LEGACY_HERO_IMAGE_URL) {
+      parsed.heroImageUrl = DEFAULT_HERO_IMAGE_URL;
+    }
     return parsed;
   } catch {
     return null;

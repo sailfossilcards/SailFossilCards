@@ -32,7 +32,7 @@ export default function App() {
   const [totalRetailValue, setTotalRetailValue] = useState(0);
   const [totalUnits, setTotalUnits] = useState(0);
   const [heroImageUrl, setHeroImageUrl] = useState(
-    '/src/assets/images/hero_collectibles_showcase_1795421220070.jpg',
+    '/assets/aistudio/Pfp_test_4f751b2c.png',
   );
   const [activeDiscount, setActiveDiscount] = useState<ActiveDiscountInfo | null>(null);
   const [loading, setLoading] = useState(true);

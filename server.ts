@@ -72,7 +72,7 @@ interface VaultDatabase {
   photoTemplates?: PhotoTemplate[];
 }
 
-const DEFAULT_HERO_IMAGE_URL = '/src/assets/images/hero_collectibles_showcase_1795421220070.jpg';
+const DEFAULT_HERO_IMAGE_URL = '/assets/aistudio/Pfp_test_4f751b2c.png';
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
 const PUBLIC_DIR = path.resolve(ROOT_DIR, 'public');
@@ -299,6 +299,7 @@ let dbState = ensureStorage();
 function isSafeImageUrl(url: string): boolean {
   if (!url) return false;
   if (
+    url.startsWith('/assets/aistudio/') ||
     url.startsWith('/src/assets/images/') ||
     url.startsWith('/api/uploads/') ||
     url.startsWith('data:image/png;base64,') ||
